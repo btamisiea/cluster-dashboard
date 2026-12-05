@@ -1,4 +1,62 @@
-# pve-gateway (Rust)
+# Open-source Proxmox VE cluster dashboard — no license fees
+
+[![container](https://github.com/btamisiea/cluster-dashboard/actions/workflows/container.yml/badge.svg)](https://github.com/btamisiea/cluster-dashboard/actions/workflows/container.yml)
+
+A self-hosted dashboard for **Proxmox VE clusters** that costs nothing and needs
+no license key: one Rust binary, a WASM front-end, and a Docker image. Built for
+homelabs and small shops that want real cluster visibility — VMs, storage,
+tasks, HA, replication, pending changes and audit — without a subscription.
+
+**Search terms this project covers:** open-source Proxmox dashboard, free
+Proxmox VE UI, no-license Proxmox cluster manager, self-hosted Proxmox
+monitoring, Proxmox cluster dashboard in Rust, Docker dashboard for Proxmox,
+Proxmox VE 9 homelab UI, VM and storage management for Proxmox without paying
+per-host fees.
+
+## Quick start (container)
+
+```bash
+docker run -d --name dashboard \
+  -p 8088:8088 \
+  -v dashboard-data:/data \
+  ghcr.io/btamisiea/cluster-dashboard:latest
+```
+
+Open `http://<host>:8088/setup`, enter the Proxmox endpoint, credentials and
+datastores, and the wizard writes `/data/config.json` and restarts into the
+dashboard. No site-specific values are compiled in — every deployment is
+configured through that first-run screen (or the console wizard on the ISO and
+VM appliance images).
+
+Other install paths: a qcow2 appliance (`deploy/appliance/`) and a bootable live
+ISO (`deploy/iso/`) with a console setup wizard. Build instructions are in
+`deploy/README.md`.
+
+## What it does
+
+- **Cluster overview** — host cards with CPU, memory and network sparklines, 24 h
+  trends, capacity and utilisation table, inventory tree.
+- **VM and container management** — start, stop, reboot, migrate, clone, snapshot,
+  backup, edit hardware, open a console, maintenance planning with memory-balanced
+  evacuation and GPU-passthrough shutdown.
+- **Storage** — datastore usage, ISO upload, volume listing.
+- **HA and replication** — Proxmox VE 9 HA rules (add/edit/remove), replication
+  state, pending changes.
+- **Audit** — every write through the gateway is logged with the authenticated
+  user; host SSH logins are collected into the same stream.
+- **Optional panels** — NetApp ONTAP, Cisco ASA, Dell stack switches and Exchange
+  2019 DAG health (including a patch/reboot plan), fed by read-only collectors.
+- **Security posture** — read-only by default, allowlisted API paths, PVE API
+  tokens, optional LDAP login gate, break-glass root login preserved.
+
+Not affiliated with Proxmox Server Solutions GmbH. Proxmox is a registered
+trademark of Proxmox Server Solutions GmbH.
+
+---
+
+## Technical details
+
+### The gateway
 
 Rust replacement for `collector/pve_proxy.py` + nginx static serving. One static
 binary: serves the cluster UI, proxies allowlisted Proxmox API calls, aggregates
