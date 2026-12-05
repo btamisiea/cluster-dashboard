@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>console</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  #screen { width: 100%; height: 100%; }
+  #status { position: fixed; left: 8px; bottom: 8px; color: #9aa4b2;
+            font: 12px system-ui, sans-serif; background: rgba(0,0,0,.6);
+            padding: 3px 8px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div id="screen"></div>
+<div id="status">connecting…</div>
+
+<script type="module">
+import RFB from './vnc/core/rfb.js';
+
+const params = new URLSearchParams(location.search);
+const node = params.get('node');
+const type = params.get('type');
+const vmid = params.get('vmid');
+const statusEl = document.getElementById('status');
+  const report = (msg) => {
+    try { fetch('/api/console/debug', { method: 'POST', body: String(msg).slice(0, 250) }); } catch (_) {}
+  };
+  const setStatus = (msg) => { statusEl.textContent = msg; report(msg); };
+
+
+if (!node || !type || !vmid) {
+  statusEl.textContent = 'missing node/type/vmid';
+} else {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  setStatus('allocating console…');
+
+  // PVE hands back a per-session VNC password; the RFB security handshake
+  // needs it, so the gateway allocates the console first and we pass it here.
+  const sess = await fetch(
+    `/api/console/session/${encodeURIComponent(node)}/${encodeURIComponent(type)}/${encodeURIComponent(vmid)}`,
+    { method: 'POST' }
+  ).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+
+  if (!sess || !sess.id) {
+    setStatus('console allocation failed: ' + ((sess && sess.error) || 'no id'));
+    throw new Error('console allocation failed');
+  }
+
+  const url = `${proto}://${location.host}/api/console/ws/${encodeURIComponent(sess.id)}`;
+
+  const rfb = new RFB(document.getElementById('screen'), url, {
+    credentials: { password: sess.password },
+    wsProtocols: ['binary'],
+    shared: true,
+  });
+  rfb.scaleViewport = true;
+  rfb.resizeSession = false;
+
+  setStatus('connecting to ' + url);
+
+  window.addEventListener('error', (ev) => {
+    setStatus('JS error: ' + (ev.message || ev.error));
+  });
+
+  rfb.addEventListener('connect', () => {
+    setStatus(`${node} / ${vmid} · connected`);
+  });
+  rfb.addEventListener('disconnect', (e) => {
+    const d = (e && e.detail) || {};
+    setStatus(d.clean
+      ? 'disconnected'
+      : ('connection lost — ' + (d.reason || d.code || 'no reason given')));
+  });
+  rfb.addEventListener('securityfailure', (e) => {
+    setStatus('security failure: ' + ((e.detail && e.detail.reason) || 'unknown'));
+  });
+  rfb.addEventListener('credentialsrequired', () => {
+    setStatus('VNC password required');
+    const pw = prompt('VNC password');
+    if (pw !== null) rfb.sendCredentials({ password: pw });
+  });
+  rfb.addEventListener('desktopname', () => {
+    setStatus(`${node} / ${vmid} · desktop ready`);
+  });
+
+  addEventListener('beforeunload', () => { try { rfb.disconnect(); } catch (_) {} });
+}
+</script>
+</body>
+</html>

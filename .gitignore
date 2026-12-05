@@ -1,0 +1,9 @@
+/target
+/ui/target
+/ui/dist
+*.log
+.env
+gw.env
+/tmp
+__pycache__/
+*.pyc

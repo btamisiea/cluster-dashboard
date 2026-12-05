@@ -1,0 +1,12 @@
+# Keep build context small and free of anything site-specific.
+.git
+target
+ui/target
+ui/dist
+**/__pycache__
+**/*.pyc
+README.md
+.claude
+**/*.log
+**/gw.env
+**/.env

@@ -1,0 +1,18 @@
+[Unit]
+Description=Cluster dashboard first-boot setup wizard (console)
+After=network.target
+Before=cluster-dashboard.service
+ConditionPathExists=!/data/config.json
+
+[Service]
+Type=oneshot
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+ExecStart=/usr/local/sbin/cluster-dashboard-setup
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

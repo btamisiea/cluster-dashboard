@@ -1,0 +1,26 @@
+[Unit]
+Description=Cluster dashboard gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/cluster-dashboard/env
+Environment=DASHBOARD_CONFIG=/data/config.json
+Environment=STATIC_DIR=/opt/cluster-dashboard/dist
+Environment=AUDIT_LOG=/var/lib/cluster-dashboard/audit.jsonl
+Environment=BIND=0.0.0.0:8088
+Environment=SETUP_MODE=1
+ExecStart=/opt/cluster-dashboard/pve-gateway
+Restart=always
+RestartSec=3
+StateDirectory=cluster-dashboard
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/opt/cluster-dashboard
+ReadWritePaths=/data /var/lib/cluster-dashboard
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,26 @@
+services:
+  dashboard:
+    build:
+      context: ../..
+      dockerfile: deploy/container/Dockerfile
+    image: cluster-dashboard:latest
+    container_name: cluster-dashboard
+    restart: unless-stopped
+    ports:
+      - "8088:8088"
+    volumes:
+      - dashboard-data:/data
+    environment:
+      # Optional: set these to skip the wizard entirely.
+      # PVE_API_URL: https://10.0.0.10:8006
+      # PVE_TOKEN: dashboard@pve!readonly=xxxxxxxx
+      SITE_NAME: Cluster dashboard
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8088/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  dashboard-data:
