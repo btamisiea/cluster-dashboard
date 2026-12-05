@@ -8,11 +8,13 @@
 FROM rust:1-bookworm AS build
 WORKDIR /src
 
-# wasm32 for the UI, trunk for the Leptos build.
-RUN rustup target add wasm32-unknown-unknown \
- && cargo install trunk --locked
+# Trunk for the Leptos build. The wasm target is added AFTER the toolchain
+# file is in place: rust-toolchain.toml pins "stable", and a target added to
+# the image's default toolchain does not carry over to the pinned one.
+RUN cargo install trunk --locked
 
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+RUN rustup target add wasm32-unknown-unknown
 COPY src ./src
 COPY ui ./ui
 

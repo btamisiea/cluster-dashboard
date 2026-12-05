@@ -479,6 +479,7 @@ async fn main() -> Result<()> {
 
     let router = Router::new()
         .nest("/api/pve", api)
+        .route("/healthz", get(healthz))
         .route("/api/status", get(status))
         .route("/api/ui-config", get(ui_config))
         .route("/setup", get(setup::page))
