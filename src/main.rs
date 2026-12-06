@@ -98,7 +98,7 @@ impl Rules {
             "^(?:/version|/cluster/(?:resources|status|tasks|ha/resources|nextid)|/nodes|/storage",
             "|/nodes/{n}/status|/nodes/{n}/(?:qemu|lxc)|/nodes/{n}/(?:qemu|lxc)/{v}/(?:status/current|config|snapshot|pending)",
             "|/nodes/{n}/storage|/nodes/{n}/storage/{s}/content|/nodes/{n}/network|/nodes/{n}/rrddata",
-            "|/nodes/{n}/netstat|/nodes/{n}/apt/update|/nodes/{n}/tasks/{u}/status|/nodes/{n}/tasks/{u}/log",
+            "|/nodes/{n}/netstat|/nodes/{n}/hardware/pci|/nodes/{n}/apt/update|/nodes/{n}/tasks/{u}/status|/nodes/{n}/tasks/{u}/log",
             "|/cluster/firewall/rules|/cluster/firewall/groups|/cluster/firewall/options|/nodes/{n}/firewall/rules|/nodes/{n}/firewall/options",
             "|/cluster/ha/resources|/cluster/ha/groups|/cluster/ha/rules|/cluster/ha/status/current|/cluster/replication",
             "|/nodes/{n}/replication",

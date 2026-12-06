@@ -28,46 +28,51 @@
         }
         if (typeof Chart === "undefined") return;
         const d = JSON.parse(json);
-        if (charts[id]) { charts[id].destroy(); delete charts[id]; }
+        // A recycled canvas (host added/removed/reordered) can still hold an
+        // instance keyed under a different id; destroy whatever it carries.
+        const existing = charts[id] || (window.Chart && Chart.getChart(canvas));
+        if (existing) { existing.destroy(); delete charts[id]; }
         const muted = css("--muted", "#9aa4b2");
         const line = css("--line", "#2a2f3a");
         charts[id] = new Chart(canvas.getContext("2d"), {
           type: "line",
           data: {
             labels: d.labels,
-            datasets: [
-              // One axis per unit: cpu/memory in percent, network in MB/s.
-              // Sharing an axis flattens cpu against memory's 37 % baseline.
-              { label: "cpu %", data: d.cpu, borderColor: "#58a6ff",
-                backgroundColor: "rgba(88,166,255,.12)", fill: true, tension: .25,
-                pointRadius: 0, borderWidth: 1.6, yAxisID: "cpu" },
-              { label: "memory %", data: d.mem, borderColor: "#3fb950",
-                backgroundColor: "rgba(63,185,80,.10)", fill: true, tension: .25,
-                pointRadius: 0, borderWidth: 1.6, yAxisID: "mem" },
-              { label: "network MB/s", data: d.net, borderColor: "#d29922",
-                backgroundColor: "rgba(210,153,34,.10)", fill: true, tension: .25,
-                pointRadius: 0, borderWidth: 1.4, yAxisID: "net" }
-            ]
+            datasets: [{
+              label: d.label, data: d.data,
+              borderColor: d.color, backgroundColor: d.fill,
+              fill: true, tension: .25, pointRadius: 0, borderWidth: 1.6
+            }]
           },
           options: {
             responsive: true, maintainAspectRatio: false, animation: false,
             interaction: { mode: "index", intersect: false },
-            plugins: { legend: { labels: { color: muted, boxWidth: 10, font: { size: 10 } } } },
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  label: (c) => c.dataset.label + ": " + c.parsed.y + " " + (d.unit || "")
+                }
+              }
+            },
             scales: {
-              x: { ticks: { color: muted, maxTicksLimit: 8, font: { size: 10 } },
+              x: { ticks: { color: muted, maxTicksLimit: 5, font: { size: 9 } },
                    grid: { color: line } },
-              cpu: { position: "left", min: 0, max: 10,
-                     ticks: { color: "#58a6ff", font: { size: 10 } },
-                     grid: { color: line } },
-              mem: { position: "right", min: 0, max: 100,
-                     ticks: { color: "#3fb950", font: { size: 10 } },
-                     grid: { display: false } },
-              net: { display: false, beginAtZero: true }
+              y: { min: d.ymin, max: d.ymax,
+                   ticks: { color: muted, font: { size: 9 } },
+                   grid: { color: line } }
             }
           }
         });
       }
-      return { render };
+      // Drop instances for hosts that are no longer in the trend response.
+      function prune(keepJson) {
+        const keep = JSON.parse(keepJson);
+        Object.keys(charts).forEach((id) => {
+          if (!keep.includes(id)) { charts[id].destroy(); delete charts[id]; }
+        });
+      }
+      return { render, prune };
     })();
   </script>
 </head>

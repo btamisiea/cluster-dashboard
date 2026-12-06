@@ -114,6 +114,19 @@ body {
 .charts .line.net { stroke: #d29922; }
 .charts figure.wide { grid-column: 1 / -1; }
 .chart-box { position: relative; height: 210px; }
+.chart-box.small { height: 140px; }
+.gpu-module {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line, #2a2f3a);
+  font-size: 11px; color: var(--dim, #9aa4b2);
+}
+.gpu-title { text-transform: uppercase; letter-spacing: .04em; }
+.gpu-chip {
+  border: 1px solid var(--line, #2a2f3a); border-radius: 999px;
+  padding: 2px 8px; color: var(--fg, #e6edf3); background: #0f1218;
+}
+.gpu-chip em { font-style: normal; color: var(--dim, #9aa4b2); margin-left: 4px; }
+.gpu-note { flex-basis: 100%; }
 .chart-box canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
 .dash-na {
   height: 60px; display: grid; place-items: center; font-size: 11px;

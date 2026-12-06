@@ -34,9 +34,13 @@ ISO (`deploy/iso/`) with a console setup wizard. Build instructions are in
 
 ## What it does
 
-- **Cluster overview** — host cards with CPU, memory and network sparklines, 24 h
-  interactive trends (Chart.js, vendored — no CDN needed on an isolated network),
-  capacity and utilisation table, inventory tree.
+- **Cluster overview** — host cards with CPU, memory and network sparklines, and
+  three separate 24 h Chart.js charts per host (cpu / memory / network, each on
+  its own axis; vendored, no CDN needed on an isolated network), capacity and
+  utilisation table, inventory tree.
+- **GPU inventory** — shown only where a discrete PCI GPU exists (BMC video is
+  filtered out). Proxmox VE exposes no host-level GPU usage counter, so this is
+  an inventory module, not a usage graph.
 - **VM and container management** — start, stop, reboot, migrate, clone, snapshot,
   backup, edit hardware, open a console, maintenance planning with memory-balanced
   evacuation and GPU-passthrough shutdown.

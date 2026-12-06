@@ -67,6 +67,16 @@ struct TaskInfo {
 }
 
 #[derive(Deserialize, Clone, Debug)]
+struct GpuDevice {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    vendor: String,
+    #[serde(default)]
+    device: String,
+}
+
+#[derive(Deserialize, Clone, Debug)]
 struct TrendsResp {
     node: String,
     #[serde(default)]
@@ -75,6 +85,8 @@ struct TrendsResp {
     mem_total: f64,
     #[serde(default)]
     cores: f64,
+    #[serde(default)]
+    gpu_devices: Vec<GpuDevice>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -141,6 +153,15 @@ fn spark_points_range(series: &[[f64; 4]], col: usize, lo: f64, hi: f64) -> Stri
 /// Retries on the next frame while the canvas or the library is still loading.
 fn render_trend_chart(id: String, payload: String) {
     render_trend_chart_try(id, payload, 0);
+}
+
+fn prune_trend_charts(live: Vec<String>) {
+    let Some(win) = web_sys::window() else { return };
+    let Ok(bridge) = js_sys::Reflect::get(&win, &wasm_bindgen::JsValue::from_str("btChart")) else { return };
+    let Ok(f) = js_sys::Reflect::get(&bridge, &wasm_bindgen::JsValue::from_str("prune")) else { return };
+    let Some(func) = f.dyn_ref::<js_sys::Function>() else { return };
+    let keep = serde_json::to_string(&live).unwrap_or_else(|_| "[]".into());
+    let _ = func.call1(&bridge, &wasm_bindgen::JsValue::from_str(&keep));
 }
 
 fn render_trend_chart_try(id: String, payload: String, attempt: u32) {
@@ -581,8 +602,11 @@ fn App() -> impl IntoView {
     };
     reload();
 
-    // Push each host's 24 h series into its Chart.js canvas whenever trends load.
+    // Push each host's 24 h series into three Chart.js canvases (cpu, memory,
+    // network) whenever trends load. GPUs have no host usage counter on
+    // Proxmox VE, so only the device inventory is rendered.
     Effect::new(move |_| {
+        let mut all_live: Vec<String> = Vec::new();
         for t in trends.get() {
             let labels: Vec<String> = t.points.iter().map(|p| {
                 let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(p[0] * 1000.0));
@@ -591,11 +615,28 @@ fn App() -> impl IntoView {
             let cpu: Vec<f64> = t.points.iter().map(|p| p[1]).collect();
             let mem: Vec<f64> = t.points.iter().map(|p| p[2]).collect();
             let net: Vec<f64> = t.points.iter().map(|p| p[3]).collect();
-            let payload = serde_json::json!({
-                "labels": labels, "cpu": cpu, "mem": mem, "net": net
-            }).to_string();
-            render_trend_chart(format!("trend-{}", t.node), payload);
+
+            let cpu_peak = cpu.iter().cloned().fold(0.0_f64, f64::max);
+            let net_peak = net.iter().cloned().fold(0.0_f64, f64::max);
+            // Round the cpu axis up so a quiet host still shows a readable scale.
+            let cpu_max = ((cpu_peak * 1.25 / 5.0).ceil() * 5.0).max(10.0);
+            let net_max = ((net_peak * 1.1 * 10.0).ceil() / 10.0).max(1.0);
+
+            let series = [
+                ("cpu", "cpu %", "%", "#58a6ff", "rgba(88,166,255,.12)", 0.0, cpu_max, cpu),
+                ("mem", "memory %", "%", "#3fb950", "rgba(63,185,80,.10)", 0.0, 100.0, mem),
+                ("net", "network MB/s", "MB/s", "#d29922", "rgba(210,153,34,.10)", 0.0, net_max, net),
+            ];
+            for (key, label, unit, color, fill, ymin, ymax, data) in series {
+                let payload = serde_json::json!({
+                    "label": label, "unit": unit, "color": color, "fill": fill,
+                    "ymin": ymin, "ymax": ymax, "labels": labels, "data": data
+                }).to_string();
+                all_live.push(format!("trend-{}-{}", t.node, key));
+                render_trend_chart(format!("trend-{}-{}", t.node, key), payload);
+            }
         }
+        prune_trend_charts(all_live);
     });
 
     let request_plan = move |node: String| {
@@ -1182,20 +1223,43 @@ fn App() -> impl IntoView {
                             let gibq = |b: f64| b / (1024.0 * 1024.0 * 1024.0);
                             let mem_used_gb = gibq(t.mem_total * mem_now_pct / 100.0);
                             let mem_total_gb = gibq(t.mem_total);
+                            let cores_txt = format!("{:.0}", t.cores);
+                            let gpus = t.gpu_devices.clone();
                             view! {
                                 <article class="dash-host">
                                     <h3>{node.clone()}</h3>
                                     <div class="charts">
-                                        <figure class="wide">
-                                            <figcaption>{format!("24 h · cpu {cpu_now:.1}% · memory {mem_used_gb:.1} GB of {mem_total_gb:.1} GB · network {net_now:.2} MB/s — hover for values")}</figcaption>
-                                            <div class="chart-box">
-                                                <canvas id=format!("trend-{}", node)></canvas>
+                                        <figure>
+                                            <figcaption>{format!("cpu · {cpu_now:.1}% now · {cores_txt} threads")}</figcaption>
+                                            <div class="chart-box small">
+                                                <canvas id=format!("trend-{}-cpu", node)></canvas>
+                                            </div>
+                                        </figure>
+                                        <figure>
+                                            <figcaption>{format!("memory · {mem_used_gb:.1} GB of {mem_total_gb:.1} GB")}</figcaption>
+                                            <div class="chart-box small">
+                                                <canvas id=format!("trend-{}-mem", node)></canvas>
+                                            </div>
+                                        </figure>
+                                        <figure>
+                                            <figcaption>{format!("network · {net_now:.2} MB/s now")}</figcaption>
+                                            <div class="chart-box small">
+                                                <canvas id=format!("trend-{}-net", node)></canvas>
                                             </div>
                                         </figure>
                                     </div>
-                                    <p class="dash-na" style="margin:6px 0 0">
-                                        {move || format!("gpu · n/a — {}", gpu_note())}
-                                    </p>
+                                    {(!gpus.is_empty()).then(|| view! {
+                                        <div class="gpu-module">
+                                            <span class="gpu-title">"gpu"</span>
+                                            {gpus.into_iter().map(|g| view! {
+                                                <span class="gpu-chip">{format!("{} {}", g.vendor, g.device)}
+                                                    <em>{g.id}</em></span>
+                                            }).collect_view()}
+                                            <span class="gpu-note">
+                                                {move || format!("pci inventory — {}", gpu_note())}
+                                            </span>
+                                        </div>
+                                    })}
                                 </article>
                             }
                         }).collect_view()}

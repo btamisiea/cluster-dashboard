@@ -60,12 +60,45 @@ async fn build(app: &App, node: &str) -> Result<Value, String> {
         ]));
     }
 
+    // Host PCI inventory: display-class devices (0x030000 VGA, 0x030200 3D).
+    // Read-only and cheap; a passthrough card still appears in this list.
+    let mut gpu_devices: Vec<Value> = Vec::new();
+    if let Ok(pci) = app.pve_json(&format!("/nodes/{node}/hardware/pci")).await {
+        if let Some(items) = pci.get("data").and_then(|d| d.as_array()) {
+            for item in items {
+                let class = item.get("class").and_then(|x| x.as_str()).unwrap_or("");
+                if !(class.starts_with("0x0300") || class.starts_with("0x0302")) {
+                    continue;
+                }
+                // Server BMC video (Matrox/ASPEED "Integrated" chips) is not a
+                // GPU people want graphed; keep discrete cards only.
+                let vendor = item.get("vendor_name").and_then(|x| x.as_str()).unwrap_or("");
+                let device = item.get("device_name").and_then(|x| x.as_str()).unwrap_or("");
+                let bmc = vendor.to_lowercase().contains("matrox")
+                    || vendor.to_lowercase().contains("aspeed")
+                    || device.to_lowercase().contains("integrated");
+                if !bmc {
+                    gpu_devices.push(json!({
+                        "id": item.get("id").and_then(|x| x.as_str()).unwrap_or(""),
+                        "vendor": item.get("vendor_name").and_then(|x| x.as_str()).unwrap_or(""),
+                        "device": match item.get("device_name").and_then(|x| x.as_str()).unwrap_or("") {
+                            "" => "display device",
+                            d => d,
+                        },
+                        "iommu_group": item.get("iommu_group").cloned().unwrap_or(Value::Null),
+                    }));
+                }
+            }
+        }
+    }
+
     Ok(json!({
         "node": node,
         "points": points,
         "mem_total": mem_total,
         "cores": cores,
         "gpu": Value::Null,
+        "gpu_devices": gpu_devices,
         "gpu_note": std::env::var("GPU_NOTE").unwrap_or_else(|_| "no host-level GPU counters".into()),
     }))
 }
