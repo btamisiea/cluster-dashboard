@@ -112,6 +112,9 @@ body {
 .charts .line.cpu { stroke: #58a6ff; }
 .charts .line.mem { stroke: #3fb950; }
 .charts .line.net { stroke: #d29922; }
+.charts figure.wide { grid-column: 1 / -1; }
+.chart-box { position: relative; height: 210px; }
+.chart-box canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
 .dash-na {
   height: 60px; display: grid; place-items: center; font-size: 11px;
   color: var(--dim, #9aa4b2); border: 1px dashed var(--line, #2a3a); border-radius: 4px;

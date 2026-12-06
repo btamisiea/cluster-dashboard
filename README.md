@@ -35,7 +35,8 @@ ISO (`deploy/iso/`) with a console setup wizard. Build instructions are in
 ## What it does
 
 - **Cluster overview** — host cards with CPU, memory and network sparklines, 24 h
-  trends, capacity and utilisation table, inventory tree.
+  interactive trends (Chart.js, vendored — no CDN needed on an isolated network),
+  capacity and utilisation table, inventory tree.
 - **VM and container management** — start, stop, reboot, migrate, clone, snapshot,
   backup, edit hardware, open a console, maintenance planning with memory-balanced
   evacuation and GPU-passthrough shutdown.

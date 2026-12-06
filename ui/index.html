@@ -9,6 +9,67 @@
     <link data-trunk rel="css" href="style.css" />
     <link data-trunk rel="copy-dir" href="vnc" />
     <link data-trunk rel="copy-file" href="console.html" />
-  </head>
+    <link data-trunk rel="copy-file" href="chart.umd.min.js">
+  <script src="chart.umd.min.js" defer></script>
+  <script defer>
+    // Bridge for the WASM UI: one interactive 24 h chart per Proxmox host.
+    // Chart.js is external; this helper only owns instance lifecycle/palette.
+    window.btChart = (function () {
+      const charts = {};
+      function css(name, fallback) {
+        const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+        return v || fallback;
+      }
+      function render(id, json, attempt) {
+        const canvas = document.getElementById(id);
+        if (!canvas) {
+          if ((attempt || 0) < 30) requestAnimationFrame(() => render(id, json, (attempt || 0) + 1));
+          return;
+        }
+        if (typeof Chart === "undefined") return;
+        const d = JSON.parse(json);
+        if (charts[id]) { charts[id].destroy(); delete charts[id]; }
+        const muted = css("--muted", "#9aa4b2");
+        const line = css("--line", "#2a2f3a");
+        charts[id] = new Chart(canvas.getContext("2d"), {
+          type: "line",
+          data: {
+            labels: d.labels,
+            datasets: [
+              // One axis per unit: cpu/memory in percent, network in MB/s.
+              // Sharing an axis flattens cpu against memory's 37 % baseline.
+              { label: "cpu %", data: d.cpu, borderColor: "#58a6ff",
+                backgroundColor: "rgba(88,166,255,.12)", fill: true, tension: .25,
+                pointRadius: 0, borderWidth: 1.6, yAxisID: "cpu" },
+              { label: "memory %", data: d.mem, borderColor: "#3fb950",
+                backgroundColor: "rgba(63,185,80,.10)", fill: true, tension: .25,
+                pointRadius: 0, borderWidth: 1.6, yAxisID: "mem" },
+              { label: "network MB/s", data: d.net, borderColor: "#d29922",
+                backgroundColor: "rgba(210,153,34,.10)", fill: true, tension: .25,
+                pointRadius: 0, borderWidth: 1.4, yAxisID: "net" }
+            ]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false, animation: false,
+            interaction: { mode: "index", intersect: false },
+            plugins: { legend: { labels: { color: muted, boxWidth: 10, font: { size: 10 } } } },
+            scales: {
+              x: { ticks: { color: muted, maxTicksLimit: 8, font: { size: 10 } },
+                   grid: { color: line } },
+              cpu: { position: "left", min: 0, max: 10,
+                     ticks: { color: "#58a6ff", font: { size: 10 } },
+                     grid: { color: line } },
+              mem: { position: "right", min: 0, max: 100,
+                     ticks: { color: "#3fb950", font: { size: 10 } },
+                     grid: { display: false } },
+              net: { display: false, beginAtZero: true }
+            }
+          }
+        });
+      }
+      return { render };
+    })();
+  </script>
+</head>
   <body></body>
 </html>

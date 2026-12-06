@@ -7,6 +7,7 @@
 
 use leptos::prelude::*;
 use serde::Deserialize;
+use wasm_bindgen::JsCast;
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 struct NodeInfo {
@@ -134,6 +135,37 @@ fn spark_points_range(series: &[[f64; 4]], col: usize, lo: f64, hi: f64) -> Stri
         let y = 60.0 - ((p[col] - lo) / (hi - lo)).clamp(0.0, 1.0) * 58.0;
         format!("{x:.1},{y:.1}")
     }).collect::<Vec<_>>().join(" ")
+}
+
+/// Hand a host's 24 h series to the Chart.js bridge in `index.html`.
+/// Retries on the next frame while the canvas or the library is still loading.
+fn render_trend_chart(id: String, payload: String) {
+    render_trend_chart_try(id, payload, 0);
+}
+
+fn render_trend_chart_try(id: String, payload: String, attempt: u32) {
+    if let Some(win) = web_sys::window() {
+        let bridge = js_sys::Reflect::get(&win, &wasm_bindgen::JsValue::from_str("btChart"))
+            .ok()
+            .filter(|v| !v.is_undefined() && !v.is_null());
+        if let Some(bridge) = bridge {
+            if let Ok(render) = js_sys::Reflect::get(&bridge, &wasm_bindgen::JsValue::from_str("render")) {
+                if let Some(func) = render.dyn_ref::<js_sys::Function>() {
+                    let id = wasm_bindgen::JsValue::from_str(&id);
+                    let payload = wasm_bindgen::JsValue::from_str(&payload);
+                    let _ = func.call2(&bridge, &id, &payload);
+                    return;
+                }
+            }
+        }
+        if attempt < 60 {
+            let cb = wasm_bindgen::closure::Closure::once(move || {
+                render_trend_chart_try(id, payload, attempt + 1);
+            });
+            let _ = win.request_animation_frame(cb.as_ref().unchecked_ref());
+            cb.forget();
+        }
+    }
 }
 
 fn peak(series: &[[f64; 4]], col: usize) -> f64 {
@@ -548,6 +580,23 @@ fn App() -> impl IntoView {
         });
     };
     reload();
+
+    // Push each host's 24 h series into its Chart.js canvas whenever trends load.
+    Effect::new(move |_| {
+        for t in trends.get() {
+            let labels: Vec<String> = t.points.iter().map(|p| {
+                let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(p[0] * 1000.0));
+                format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
+            }).collect();
+            let cpu: Vec<f64> = t.points.iter().map(|p| p[1]).collect();
+            let mem: Vec<f64> = t.points.iter().map(|p| p[2]).collect();
+            let net: Vec<f64> = t.points.iter().map(|p| p[3]).collect();
+            let payload = serde_json::json!({
+                "labels": labels, "cpu": cpu, "mem": mem, "net": net
+            }).to_string();
+            render_trend_chart(format!("trend-{}", t.node), payload);
+        }
+    });
 
     let request_plan = move |node: String| {
         busy.set(true);
@@ -1127,62 +1176,26 @@ fn App() -> impl IntoView {
                         {move || trends.get().into_iter().map(|t| {
                             let node = t.node.clone();
                             let pts = t.points.clone();
-                            let cpu_peak = peak(&pts, 1);
                             let cpu_now = pts.last().map(|p| p[1]).unwrap_or(0.0);
-                            let mem_peak = peak(&pts, 2);
                             let mem_now_pct = pts.last().map(|p| p[2]).unwrap_or(0.0);
-                            let net_peak = peak(&pts, 3);
                             let net_now = pts.last().map(|p| p[3]).unwrap_or(0.0);
                             let gibq = |b: f64| b / (1024.0 * 1024.0 * 1024.0);
                             let mem_used_gb = gibq(t.mem_total * mem_now_pct / 100.0);
-                            let mem_free_gb = gibq(t.mem_total) - mem_used_gb;
                             let mem_total_gb = gibq(t.mem_total);
-                            let cores = t.cores;
-                            // 2x10G LACP bond; per-flow ceiling is one member.
-                            let link_mbps = 10_000.0_f64;
-                            let net_now_pct = net_now * 8.0 / link_mbps * 100.0;
-                            let net_max = if net_peak > 0.1 { net_peak } else { 0.1 };
-                            // Same narrow-band problem as the mini charts: CPU and
-                            // memory move a few points, so plot each against its own
-                            // padded 24 h window. The caption states the window.
-                            let window = |col: usize| -> (f64, f64) {
-                                let mn = pts.iter().map(|p| p[col]).fold(f64::MAX, f64::min);
-                                let mx = pts.iter().map(|p| p[col]).fold(f64::MIN, f64::max);
-                                let pad = ((mx - mn) * 0.15).max(0.5);
-                                ((mn - pad).max(0.0), mx + pad)
-                            };
-                            let (cpu_lo, cpu_hi) = window(1);
-                            let (mem_lo, mem_hi) = window(2);
-                            let cpu_path = spark_points_range(&pts, 1, cpu_lo, cpu_hi);
-                            let mem_path = spark_points_range(&pts, 2, mem_lo, mem_hi);
-                            let net_path = spark_points(&pts, 3, net_max);
                             view! {
                                 <article class="dash-host">
-                                    <h3>{node}</h3>
+                                    <h3>{node.clone()}</h3>
                                     <div class="charts">
-                                        <figure>
-                                            <figcaption>{format!("cpu · {cpu_now:.1}% used · peak {cpu_peak:.0}% of {cores:.0} threads · axis {cpu_lo:.0}–{cpu_hi:.0}%")}</figcaption>
-                                            <svg viewBox="0 0 260 60" preserveAspectRatio="none">
-                                                <polyline class="line cpu" points=cpu_path></polyline>
-                                            </svg>
-                                        </figure>
-                                        <figure>
-                                            <figcaption>{format!("memory · {mem_used_gb:.1} GB used · {mem_free_gb:.1} GB available · of {mem_total_gb:.1} GB (peak {mem_peak:.0}%, axis {mem_lo:.0}–{mem_hi:.0}%)")}</figcaption>
-                                            <svg viewBox="0 0 260 60" preserveAspectRatio="none">
-                                                <polyline class="line mem" points=mem_path></polyline>
-                                            </svg>
-                                        </figure>
-                                        <figure>
-                                            <figcaption>{format!("network · {net_now:.2} MB/s used · {} MB/s available · peak {net_peak:.2} MB/s", if net_now_pct >= 0.0 { format!("{:.0}", link_mbps / 8.0) } else { "?".into() })}</figcaption>
-                                            <svg viewBox="0 0 260 60" preserveAspectRatio="none">
-                                                <polyline class="line net" points=net_path></polyline>
-                                            </svg>
-                                        </figure>
-                                        <figure>
-                                            <figcaption>"gpu · not host-visible (0 of 0 usable here)"</figcaption>
-                                            <div class="dash-na">{move || format!("n/a — {}", gpu_note())}</div>
+                                        <figure class="wide">
+                                            <figcaption>{format!("24 h · cpu {cpu_now:.1}% · memory {mem_used_gb:.1} GB of {mem_total_gb:.1} GB · network {net_now:.2} MB/s — hover for values")}</figcaption>
+                                            <div class="chart-box">
+                                                <canvas id=format!("trend-{}", node)></canvas>
+                                            </div>
                                         </figure>
                                     </div>
+                                    <p class="dash-na" style="margin:6px 0 0">
+                                        {move || format!("gpu · n/a — {}", gpu_note())}
+                                    </p>
                                 </article>
                             }
                         }).collect_view()}
