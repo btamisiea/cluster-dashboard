@@ -26,7 +26,11 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          # The package is owned by the user account, so the Actions
+          # GITHUB_TOKEN cannot push to it until package access is granted.
+          # A GHCR_TOKEN repository secret (classic PAT with write:packages)
+          # keeps CI independent of that setting.
+          password: ${{ secrets.GHCR_TOKEN }}
 
       - name: Tags and labels
         id: meta
