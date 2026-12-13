@@ -10,9 +10,34 @@
   #status { position: fixed; left: 8px; bottom: 8px; color: #9aa4b2;
             font: 12px system-ui, sans-serif; background: rgba(0,0,0,.6);
             padding: 3px 8px; border-radius: 4px; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; height: 34px; display: flex;
+         gap: 8px; align-items: center; padding: 0 8px; z-index: 10;
+         background: #161b22; border-bottom: 1px solid #2a2f3a;
+         font: 12px system-ui, sans-serif; color: #9aa4b2; }
+  #bar button { font: inherit; font-size: 12px; border-radius: 6px;
+         border: 1px solid #2a2f3a; background: #21262d; color: #e6edf3;
+         padding: 4px 10px; cursor: pointer; }
+  #bar button:hover { background: #30363d; }
+  #pastebox { display: none; position: fixed; top: 38px; left: 8px; z-index: 11;
+         background: #161b22; border: 1px solid #2a2f3a; border-radius: 8px;
+         padding: 8px; gap: 6px; flex-direction: column; }
+  #pastebox textarea { width: 520px; height: 90px; background: #0d1117;
+         color: #e6edf3; border: 1px solid #2a2f3a; border-radius: 6px;
+         font: 12px ui-monospace, monospace; padding: 6px; }
+  #screen { position: absolute; top: 34px; left: 0; right: 0; bottom: 0;
+         width: auto; height: auto; }
 </style>
 </head>
 <body>
+<div id="bar">
+  <button id="cad">Ctrl+Alt+Del</button>
+  <button id="pastebtn">Paste…</button>
+  <span id="hint">clipboard paste works both ways</span>
+</div>
+<div id="pastebox">
+  <textarea id="pastetext" placeholder="Paste here (Ctrl+V), then click Send"></textarea>
+  <div><button id="sendpaste">Send to VM</button></div>
+</div>
 <div id="screen"></div>
 <div id="status">connecting…</div>
 
@@ -50,6 +75,9 @@ if (!node || !type || !vmid) {
 
   const url = `${proto}://${location.host}/api/console/ws/${encodeURIComponent(sess.id)}`;
 
+  // One console session = one vncproxy result (port + vncticket + password),
+  // all single-use. This vendored noVNC does not auto-reconnect; the explicit
+  // Reconnect button reloads the page, which allocates a brand-new session.
   const rfb = new RFB(document.getElementById('screen'), url, {
     credentials: { password: sess.password },
     wsProtocols: ['binary'],
@@ -71,7 +99,18 @@ if (!node || !type || !vmid) {
     const d = (e && e.detail) || {};
     setStatus(d.clean
       ? 'disconnected'
-      : ('connection lost — ' + (d.reason || d.code || 'no reason given')));
+      : 'connection lost — press Reconnect');
+    if (!document.getElementById('reconnect')) {
+      const b = document.createElement('button');
+      b.id = 'reconnect';
+      b.textContent = 'Reconnect';
+      b.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);' +
+        'padding:10px 18px;font:14px system-ui,sans-serif;border-radius:6px;' +
+        'border:1px solid #2a2f3a;background:#21262d;color:#e6edf3;cursor:pointer';
+      // A reload allocates a brand-new session, so the used ticket is discarded.
+      b.addEventListener('click', () => location.reload());
+      document.body.appendChild(b);
+    }
   });
   rfb.addEventListener('securityfailure', (e) => {
     setStatus('security failure: ' + ((e.detail && e.detail.reason) || 'unknown'));
@@ -83,6 +122,22 @@ if (!node || !type || !vmid) {
   });
   rfb.addEventListener('desktopname', () => {
     setStatus(`${node} / ${vmid} · desktop ready`);
+  });
+
+  // Toolbar: the VM needs Ctrl+Alt+Del for logins, and pasting text into a
+  // console is the only practical way to type long commands on this keyboard.
+  document.getElementById('cad').addEventListener('click', () => {
+    try { rfb.sendCtrlAltDel(); setStatus('sent Ctrl+Alt+Del'); }
+    catch (e) { setStatus('Ctrl+Alt+Del failed: ' + e); }
+  });
+  const box = document.getElementById('pastebox');
+  document.getElementById('pastebtn').addEventListener('click', () => {
+    box.style.display = box.style.display === 'flex' ? 'none' : 'flex';
+  });
+  document.getElementById('sendpaste').addEventListener('click', () => {
+    const t = document.getElementById('pastetext').value;
+    try { rfb.clipboardPasteFrom(t); setStatus('pasted ' + t.length + ' chars'); }
+    catch (e) { setStatus('paste failed: ' + e); }
   });
 
   addEventListener('beforeunload', () => { try { rfb.disconnect(); } catch (_) {} });

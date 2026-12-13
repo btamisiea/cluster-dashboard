@@ -90,21 +90,88 @@ pub async fn debug_log(body: String) -> Response {
     Json(json!({"ok": true})).into_response()
 }
 
+
+/// Log in against the node that hosts the VM. Cluster auth tickets are shared
+/// across nodes, but the vncproxy port/vncticket pair only exists on the host
+/// node, so both console steps are issued against that node.
+async fn node_auth(app: &App, host: &str) -> Result<(String, String), String> {
+    // VNC sessions cannot be opened with an API token: pveproxy's vncproxy and
+    // vncwebsocket endpoints require a real ticket cookie.
+    if app.cfg.user.is_empty() || app.cfg.password.is_empty() {
+        return Err("console auth needs PVE_USER/PVE_PASSWORD (API tokens cannot open VNC consoles)".into());
+    }
+    let url = format!("https://{host}/api2/json/access/ticket");
+    let resp: serde_json::Value = app
+        .http
+        .post(&url)
+        .form(&[
+            ("username", app.cfg.user.as_str()),
+            ("password", app.cfg.password.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("node auth request: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("node auth rejected: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("node auth body: {e}"))?;
+    let d = resp.get("data").ok_or("no data in node auth")?;
+    Ok((
+        d["ticket"].as_str().unwrap_or_default().to_string(),
+        d["CSRFPreventionToken"].as_str().unwrap_or_default().to_string(),
+    ))
+}
+
+/// The `{node}` path segment is interpolated into an upstream URL host, so it
+/// must not be able to point somewhere else.
+fn valid_target(node: &str, vm_type: &str, vmid: &str) -> bool {
+    let node_ok = !node.is_empty()
+        && node.len() <= 63
+        && node.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && node
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    node_ok && matches!(vm_type, "qemu" | "lxc") && vmid.parse::<u32>().is_ok()
+}
+
+fn api_port(app: &App) -> u16 {
+    app.cfg
+        .pve_url
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.trim_end_matches('/').parse::<u16>().ok())
+        .unwrap_or(8006)
+}
+
 /// `POST /api/console/session/{node}/{vm_type}/{vmid}` — allocate a console and
 /// return the VNC password (PVE requires it for the RFB security handshake).
 pub async fn session(
     State(app): State<App>,
     Path((node, vm_type, vmid)): Path<(String, String, String)>,
 ) -> Response {
-    let proxy_path = format!("/nodes/{node}/{vm_type}/{vmid}/vncproxy");
+    if !valid_target(&node, &vm_type, &vmid) {
+        return (axum::http::StatusCode::BAD_REQUEST, Json(json!({"error": "invalid console target"})))
+            .into_response();
+    }
+    let host = format!("{node}:{}", api_port(&app));
+    let (ticket_auth, csrf) = match node_auth(&app, &host).await {
+        Ok(v) => v,
+        Err(m) => return (axum::http::StatusCode::BAD_GATEWAY, Json(json!({"error": m}))).into_response(),
+    };
+    let url = format!("https://{host}/api2/json/nodes/{node}/{vm_type}/{vmid}/vncproxy?websocket=1");
     let resp = match app
-        .forward(reqwest::Method::POST, &proxy_path, None, Some("websocket=1".into()), None)
+        .http
+        .post(&url)
+        .header("Cookie", format!("PVEAuthCookie={ticket_auth}"))
+        .header("CSRFPreventionToken", csrf)
+        .send()
         .await
     {
         Ok(r) => r,
-        Err((_, m)) => return (axum::http::StatusCode::BAD_GATEWAY, Json(json!({"error": m}))).into_response(),
+        Err(e) => return (axum::http::StatusCode::BAD_GATEWAY, Json(json!({"error": format!("vncproxy: {e}")}))).into_response(),
     };
-    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap_or_default();
+    let bytes = resp.bytes().await.unwrap_or_default();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
     let data = match v.get("data") {
         Some(d) => d,
@@ -135,7 +202,9 @@ pub async fn console_ws(
     State(app): State<App>,
     Path(id): Path<String>,
 ) -> Response {
-    ws.on_upgrade(move |socket| async move {
+    // noVNC requests the "binary" subprotocol; a browser aborts the socket
+    // unless the server echoes it in the 101 response.
+    ws.protocols(["binary"]).on_upgrade(move |socket| async move {
         if let Err(e) = bridge(app, socket, id).await {
             tracing::warn!("console tunnel closed: {e}");
         }
@@ -150,27 +219,35 @@ async fn bridge(
     // 1. Look up the console allocated by /api/console/session.
     let (node, vm_type, vmid, port, ticket, _password, _created) = {
         let mut map = sessions().lock().map_err(|e| e.to_string())?;
+        // Consume the entry: a vncproxy result (port + vncticket + password) is
+        // single-use. A second vncwebsocket with the same vncticket is closed by
+        // pveproxy before it even sends an HTTP response, and the password is
+        // regenerated on every vncproxy call, so replaying a session cannot work.
+        // The console page re-allocates by reloading on Reconnect.
         map.remove(&id).ok_or_else(|| format!("unknown console session {id}"))?
     };
 
-    // 2. Build the upstream websocket URL (PVE host from the configured API URL).
-    let host = app
-        .cfg
-        .pve_url
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .to_string();
-    let auth = app.ticket().await.map_err(|e| e.to_string())?;
+    // 2. Build the upstream websocket URL.
+    // vncwebsocket is node-local: the port returned by vncproxy only exists on
+    // the node that hosts the VM. Connect to that node, not to whichever API
+    // endpoint the gateway was configured with.
+    let host = format!("{node}:{}", api_port(&app));
+    let (node_ticket, _csrf) = node_auth(&app, &host).await?;
     let url = format!(
         "wss://{host}/api2/json/nodes/{node}/{vm_type}/{vmid}/vncwebsocket?port={port}&vncticket={}",
         urlencoding::encode(&ticket)
     );
 
+    tracing::warn!(
+        "console upstream: {} (ticket len {}, port {})",
+        url.split("&vncticket=").next().unwrap_or(""),
+        ticket.len(),
+        port
+    );
     let mut req = url.into_client_request().map_err(|e| e.to_string())?;
     req.headers_mut().insert(
         "Cookie",
-        format!("PVEAuthCookie={}", auth.ticket)
+        format!("PVEAuthCookie={}", node_ticket)
             .parse()
             .map_err(|e| format!("{e}"))?,
     );
