@@ -1047,7 +1047,7 @@ fn App() -> impl IntoView {
                 <section class="cards" aria-label="Cluster summary"></section>
 
                 <div class="tabs" role="tablist" aria-label="Views">
-                    {["overview", "vms", "storage", "tasks", "alerts", "balance", "firewall", "ha", "integrations", "netapp", "asa", "switch", "exchange", "audit"].into_iter().map(|name| {
+                    {["overview", "vms", "storage", "tasks", "alerts", "balance", "firewall", "ha", "integrations", "netapp", "switch", "exchange", "audit"].into_iter().map(|name| {
                         let label = match name { "vms" => "virtual machines", _ => name };
                         let key = name.to_string();
                         let key2 = key.clone();
@@ -1648,6 +1648,56 @@ fn App() -> impl IntoView {
                             }}
                         </tbody>
                     </table>
+
+                    <h3 style="font-size:13px;margin:16px 0 4px">"perimeter firewall (BT-FW1 / BT-FW2)"</h3>
+                    {move || match asa.get() {
+                        None => view! { <p style="color:var(--dim)">"loading…"</p> }.into_any(),
+                        Some(v) if !v.get("configured").and_then(|c| c.as_bool()).unwrap_or(false) =>
+                            view! { <p style="color:var(--dim)">"no firewall snapshot yet — the collector runs every 5 minutes"</p> }.into_any(),
+                        Some(v) => {
+                            let fo = v.get("failover").cloned().unwrap_or(serde_json::Value::Null);
+                            let conn = v.get("conn").cloned().unwrap_or(serde_json::Value::Null);
+                            let route = v.get("route").cloned().unwrap_or(serde_json::Value::Null);
+                            let ver = v.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            let fstate = fo.get("state").and_then(|x| x.as_str()).unwrap_or("unknown").to_string();
+                            let fenabled = fo.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+                            let peer = fo.get("peer").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            let ifaces = v.get("interfaces").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+                            view! {
+                                <p style="color:var(--dim);font-size:12px">
+                                    {format!("OPNsense {ver} · sessions {} in use (max {}) · default via {} on {}",
+                                        conn.get("in_use").and_then(|x| x.as_u64()).unwrap_or(0),
+                                        conn.get("most_used").and_then(|x| x.as_u64()).unwrap_or(0),
+                                        route.get("gateway").and_then(|x| x.as_str()).unwrap_or("?"),
+                                        route.get("interface").and_then(|x| x.as_str()).unwrap_or("?"))}
+                                </p>
+                                <p style="font-size:12px;margin:6px 0">
+                                    "failover: "
+                                    <span class=format!("chip {}", if fenabled { "ok" } else { "warn" })>{fstate.clone()}</span>
+                                    {(!peer.is_empty()).then(|| view! {
+                                        <span style="color:var(--dim)">{format!(" · {peer}")}</span>
+                                    })}
+                                </p>
+                                <table class="usage-table">
+                                    <thead><tr><th>"interface"</th><th>"address"</th><th>"status"</th><th>"protocol"</th></tr></thead>
+                                    <tbody>
+                                        {ifaces.into_iter().map(|i| {
+                                            let g = |k: &str| i.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                            let st = g("status");
+                                            view! {
+                                                <tr>
+                                                    <td>{g("name")}</td>
+                                                    <td>{g("ip")}</td>
+                                                    <td><span class=format!("chip {}", if st == "up" { "ok" } else { "crit" })>{st.clone()}</span></td>
+                                                    <td>{g("protocol")}</td>
+                                                </tr>
+                                            }
+                                        }).collect_view()}
+                                    </tbody>
+                                </table>
+                            }.into_any()
+                        }
+                    }}
                 </section>
 
                 <section class="panel" role="tabpanel" hidden=move || (tab.get() != "integrations")>
@@ -1806,57 +1856,6 @@ fn App() -> impl IntoView {
                                                 }
                                             }).collect_view().into_any()
                                         }}
-                                    </tbody>
-                                </table>
-                            }.into_any()
-                        }
-                    }}
-                </section>
-
-                <section class="panel" role="tabpanel" hidden=move || (tab.get() != "asa")>
-                    {move || match asa.get() {
-                        None => view! { <p style="color:var(--dim)">"loading…"</p> }.into_any(),
-                        Some(v) if !v.get("configured").and_then(|c| c.as_bool()).unwrap_or(false) =>
-                            view! { <p style="color:var(--dim)">"no ASA snapshot yet — the collector runs every 5 minutes"</p> }.into_any(),
-                        Some(v) => {
-                            let fo = v.get("failover").cloned().unwrap_or(serde_json::Value::Null);
-                            let conn = v.get("conn").cloned().unwrap_or(serde_json::Value::Null);
-                            let route = v.get("route").cloned().unwrap_or(serde_json::Value::Null);
-                            let ver = v.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                            let fstate = fo.get("state").and_then(|x| x.as_str()).unwrap_or("unknown").to_string();
-                            let fenabled = fo.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
-                            let peer = fo.get("peer").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                            let ifaces = v.get("interfaces").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-                            view! {
-                                <p style="color:var(--dim);font-size:12px">
-                                    {format!("ASA {ver} · sessions {} in use (max {}) · default via {} on {}",
-                                        conn.get("in_use").and_then(|x| x.as_u64()).unwrap_or(0),
-                                        conn.get("most_used").and_then(|x| x.as_u64()).unwrap_or(0),
-                                        route.get("gateway").and_then(|x| x.as_str()).unwrap_or("?"),
-                                        route.get("interface").and_then(|x| x.as_str()).unwrap_or("?"))}
-                                </p>
-                                <p style="font-size:12px;margin:6px 0">
-                                    "failover: "
-                                    <span class=format!("chip {}", if fenabled { "ok" } else { "warn" })>{fstate.clone()}</span>
-                                    {(!peer.is_empty()).then(|| view! {
-                                        <span style="color:var(--dim)">{format!(" · peer {peer}")}</span>
-                                    })}
-                                </p>
-                                <table class="usage-table">
-                                    <thead><tr><th>"interface"</th><th>"address"</th><th>"status"</th><th>"protocol"</th></tr></thead>
-                                    <tbody>
-                                        {ifaces.into_iter().map(|i| {
-                                            let g = |k: &str| i.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-                                            let st = g("status");
-                                            view! {
-                                                <tr>
-                                                    <td>{g("name")}</td>
-                                                    <td>{g("ip")}</td>
-                                                    <td><span class=format!("chip {}", if st == "up" { "ok" } else { "crit" })>{st.clone()}</span></td>
-                                                    <td>{g("protocol")}</td>
-                                                </tr>
-                                            }
-                                        }).collect_view()}
                                     </tbody>
                                 </table>
                             }.into_any()
