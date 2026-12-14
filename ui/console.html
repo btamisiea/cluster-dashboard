@@ -10,33 +10,42 @@
   #status { position: fixed; left: 8px; bottom: 8px; color: #9aa4b2;
             font: 12px system-ui, sans-serif; background: rgba(0,0,0,.6);
             padding: 3px 8px; border-radius: 4px; }
-  #bar { position: fixed; top: 0; left: 0; right: 0; height: 34px; display: flex;
-         gap: 8px; align-items: center; padding: 0 8px; z-index: 10;
-         background: #161b22; border-bottom: 1px solid #2a2f3a;
-         font: 12px system-ui, sans-serif; color: #9aa4b2; }
-  #bar button { font: inherit; font-size: 12px; border-radius: 6px;
+  #toggle { position: fixed; left: 0; top: 40%; z-index: 30; width: 34px;
+         height: 56px; border: 1px solid #2a2f3a; border-left: 0;
+         border-radius: 0 8px 8px 0; background: rgba(22,27,34,.9);
+         color: #e6edf3; font: 18px system-ui, sans-serif; cursor: pointer; }
+  #toggle:hover { background: #30363d; }
+  #drawer { position: fixed; left: 0; top: 0; bottom: 0; width: 320px; z-index: 31;
+         background: #161b22; border-right: 1px solid #2a2f3a;
+         transform: translateX(-100%); transition: transform .18s ease;
+         padding: 12px; box-sizing: border-box; overflow-y: auto;
+         font: 12px system-ui, sans-serif; color: #e6edf3; }
+  #drawer.open { transform: translateX(0); }
+  #drawer h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em;
+         color: #9aa4b2; margin: 14px 0 6px; }
+  #drawer button { font: inherit; font-size: 12px; border-radius: 6px;
          border: 1px solid #2a2f3a; background: #21262d; color: #e6edf3;
-         padding: 4px 10px; cursor: pointer; }
-  #bar button:hover { background: #30363d; }
-  #pastebox { display: none; position: fixed; top: 38px; left: 8px; z-index: 11;
-         background: #161b22; border: 1px solid #2a2f3a; border-radius: 8px;
-         padding: 8px; gap: 6px; flex-direction: column; }
-  #pastebox textarea { width: 520px; height: 90px; background: #0d1117;
-         color: #e6edf3; border: 1px solid #2a2f3a; border-radius: 6px;
-         font: 12px ui-monospace, monospace; padding: 6px; }
-  #screen { position: absolute; top: 34px; left: 0; right: 0; bottom: 0;
-         width: auto; height: auto; }
+         padding: 6px 10px; cursor: pointer; margin: 0 4px 6px 0; }
+  #drawer button:hover { background: #30363d; }
+  #drawer textarea { width: 100%; height: 110px; box-sizing: border-box;
+         background: #0d1117; color: #e6edf3; border: 1px solid #2a2f3a;
+         border-radius: 6px; font: 12px ui-monospace, monospace; padding: 6px; }
+  #drawer .hint { color: #9aa4b2; margin: 6px 0; line-height: 1.4; }
+  #screen { position: absolute; inset: 0; width: 100%; height: 100%; }
 </style>
 </head>
 <body>
-<div id="bar">
+<button id="toggle" title="Keyboard & clipboard">⌨</button>
+<div id="drawer" aria-label="keyboard and clipboard">
+  <h3>keyboard</h3>
   <button id="cad">Ctrl+Alt+Del</button>
-  <button id="pastebtn">Paste…</button>
-  <span id="hint">clipboard paste works both ways</span>
-</div>
-<div id="pastebox">
-  <textarea id="pastetext" placeholder="Paste here (Ctrl+V), then click Send"></textarea>
-  <div><button id="sendpaste">Send to VM</button></div>
+  <p class="hint">Click the screen first so the VM window has keyboard focus.</p>
+  <h3>clipboard</h3>
+  <textarea id="pastetext" placeholder="Paste here (Ctrl+V), then Send to VM"></textarea>
+  <button id="sendpaste">Send to VM</button>
+  <button id="copyfrom">Copy from VM</button>
+  <p class="hint">"Send to VM" types the text into the guest clipboard. "Copy from VM"
+    copies the guest clipboard to yours when the guest has published it.</p>
 </div>
 <div id="screen"></div>
 <div id="status">connecting…</div>
@@ -126,18 +135,27 @@ if (!node || !type || !vmid) {
 
   // Toolbar: the VM needs Ctrl+Alt+Del for logins, and pasting text into a
   // console is the only practical way to type long commands on this keyboard.
+  // Slide-out keyboard/clipboard drawer.
+  const drawer = document.getElementById('drawer');
+  document.getElementById('toggle').addEventListener('click', () => drawer.classList.toggle('open'));
   document.getElementById('cad').addEventListener('click', () => {
     try { rfb.sendCtrlAltDel(); setStatus('sent Ctrl+Alt+Del'); }
     catch (e) { setStatus('Ctrl+Alt+Del failed: ' + e); }
   });
-  const box = document.getElementById('pastebox');
-  document.getElementById('pastebtn').addEventListener('click', () => {
-    box.style.display = box.style.display === 'flex' ? 'none' : 'flex';
-  });
   document.getElementById('sendpaste').addEventListener('click', () => {
     const t = document.getElementById('pastetext').value;
-    try { rfb.clipboardPasteFrom(t); setStatus('pasted ' + t.length + ' chars'); }
+    try { rfb.clipboardPasteFrom(t); setStatus('sent ' + t.length + ' chars to the VM clipboard'); }
     catch (e) { setStatus('paste failed: ' + e); }
+  });
+  let guestClip = '';
+  rfb.addEventListener('clipboard', (e) => {
+    guestClip = (e.detail && e.detail.text) || '';
+    if (guestClip) setStatus('guest clipboard: ' + guestClip.slice(0, 60));
+  });
+  document.getElementById('copyfrom').addEventListener('click', async () => {
+    if (!guestClip) { setStatus('guest has not published clipboard text yet'); return; }
+    try { await navigator.clipboard.writeText(guestClip); setStatus('copied guest clipboard to yours'); }
+    catch (e) { document.getElementById('pastetext').value = guestClip; setStatus('clipboard blocked by browser; text placed in the box'); }
   });
 
   addEventListener('beforeunload', () => { try { rfb.disconnect(); } catch (_) {} });
