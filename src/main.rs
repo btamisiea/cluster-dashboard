@@ -112,6 +112,7 @@ impl Rules {
             "|/cluster/ha/resources(?:/[A-Za-z0-9:_.!-]+)?|/cluster/ha/groups(?:/[A-Za-z0-9_.-]+)?|/cluster/ha/rules(?:/[A-Za-z0-9_.-]+)?",
             "|/nodes/{n}/(?:qemu|lxc)/{v}/snapshot(?:/[A-Za-z0-9._-]{{1,40}}(?:/rollback)?)?",
             "|/nodes/{n}/storage/{s}/upload|/nodes/{n}/storage/{s}/content/.+",
+            "|/nodes/{n}/apt/(?:update|upgrade)",
             "|/nodes/{n}/network|/storage|/nodes/{n}/qemu/{v}/agent/ping|/nodes/{n}/vzdump)$"
         ), n = node, v = vmid, s = storage);
         Ok(Self { read: Regex::new(&read)?, write: Regex::new(&write)? })
@@ -503,6 +504,10 @@ async fn main() -> Result<()> {
         .route("/api/audit/ingest", axum::routing::post(audit_ingest))
         .route("/api/maint/plan/:node", get(maint::plan))
         .route("/api/maint/execute/:node", axum::routing::post(maint::execute))
+        .route("/api/maint/last/:node", get(maint::last_run))
+        .route("/api/maint/updates/:node", get(maint::updates_list).post(maint::updates_scan))
+        .route("/api/maint/upgrade/:node", axum::routing::post(maint::updates_apply))
+        .route("/api/maint/reboot/:node", axum::routing::post(maint::node_reboot))
         .route("/api/pve-console/*path", get(console_ws))
         .route("/api/console/ws/:id", get(console::console_ws))
         .route("/api/console/session/:node/:vm_type/:vmid", axum::routing::post(console::session))

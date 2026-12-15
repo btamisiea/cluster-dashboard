@@ -94,6 +94,20 @@ impl App {
         }
         Err(format!("{upid}: still running after 45 min"))
     }
+
+    /// POST that returns a JSON body directly (apt/update answers with a list,
+    /// not a task UPID).
+    pub(crate) async fn pve_post_json(&self, path: &str, form: Option<String>) -> Result<Value, String> {
+        let body = form.map(|f| axum::body::Bytes::from(f));
+        let resp = self
+            .forward(reqwest::Method::POST, path, None, body, None)
+            .await
+            .map_err(|(_, m)| m)?;
+        let bytes = axum::body::to_bytes(resp.into_body(), 32 * 1024 * 1024)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+    }
 }
 
 fn urlencode(s: &str) -> String {
@@ -237,6 +251,17 @@ pub async fn execute(State(app): State<App>, Path(host): Path<String>, headers: 
         Err(e) => return (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))).into_response(),
     };
 
+    // Diagnostics: capture host uptime before/after so an interruption (host
+    // rebooted or node went away mid-run) is reported instead of looking like
+    // a set of unexplained migration errors.
+    let uptime_before = app
+        .pve_json(&format!("/nodes/{host}/status"))
+        .await
+        .ok()
+        .and_then(|v| v.get("data").and_then(|d| d.get("uptime")).and_then(|u| u.as_u64()))
+        .unwrap_or(0);
+    let started = std::time::SystemTime::now();
+
     let mut handles = Vec::new();
     for vm in plan.vms.clone() {
         let app2 = app.clone();
@@ -277,17 +302,161 @@ pub async fn execute(State(app): State<App>, Path(host): Path<String>, headers: 
         .unwrap_or_default();
 
     let drained = still.is_empty();
-    app.audit(&actor, "EXECUTE", &format!("/nodes/{host}/maintenance"),
-              if drained { 200 } else { 409 },
-              &format!("{} action(s), {} still running", results.len(), still.len()));
-    Json(json!({
-        "host": host,
+    let uptime_after = app
+        .pve_json(&format!("/nodes/{host}/status"))
+        .await
+        .ok()
+        .and_then(|v| v.get("data").and_then(|d| d.get("uptime")).and_then(|u| u.as_u64()))
+        .unwrap_or(uptime_before);
+    let failed = results.iter().filter(|r| r.get("ok").and_then(|o| o.as_bool()) == Some(false)).count();
+    let interrupted = failed > 0 && uptime_after < uptime_before;
+    let diagnosis = if interrupted {
+        "host rebooted or became unreachable during the run; remaining actions were aborted — re-plan after the host is back".to_string()
+    } else if !drained {
+        format!("{} VM(s) still running on {host}; patch step is blocked", still.len())
+    } else if failed > 0 {
+        format!("{failed} action(s) failed; see results for the PVE task errors")
+    } else {
+        "all planned actions completed and the host is drained".to_string()
+    };
+    let run = json!({
+        "started": started.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
         "drained": drained,
+        "interrupted": interrupted,
+        "failed": failed,
+        "uptime_before": uptime_before,
+        "uptime_after": uptime_after,
         "still_running": still,
         "results": results,
+        "diagnosis": diagnosis,
+    });
+    if let Ok(mut m) = last_runs().lock() {
+        m.insert(host.clone(), run.clone());
+    }
+    app.audit(&actor, "EXECUTE", &format!("/nodes/{host}/maintenance"),
+              if drained && !interrupted { 200 } else { 409 },
+              &format!("{} action(s), {} failed, interrupted={interrupted}", run["results"].as_array().map(|a| a.len()).unwrap_or(0), failed));
+    Json(json!({
+        "host": host.clone(),
+        "drained": drained,
+        "interrupted": interrupted,
+        "still_running": run["still_running"].clone(),
+        "results": run["results"].clone(),
+        "diagnosis": diagnosis,
+        "uptime_before": uptime_before,
+        "uptime_after": uptime_after,
     }))
     .into_response()
 }
 
 #[allow(dead_code)]
 fn _unused(_: HashMap<String, String>) {}
+
+// ------------------------------------------------------------ host updates
+//
+// GET  /api/maint/updates/:node  -> cached apt update list (read-only)
+// POST /api/maint/updates/:node  -> refresh the apt index and return the list
+// POST /api/maint/upgrade/:node  -> run the upgrade task, report reboot need
+// POST /api/maint/reboot/:node   -> schedule a node reboot
+// GET  /api/maint/last/:node     -> diagnostics of the last maintenance run
+
+use std::sync::{Mutex, OnceLock};
+
+fn last_runs() -> &'static Mutex<HashMap<String, Value>> {
+    static L: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn reboot_required(pkgs: &Value) -> bool {
+    // PVE marks a reboot as pending when the running kernel differs from the
+    // installed one, or core libraries were upgraded. These prefixes cover the
+    // practical cases without depending on needrestart being installed.
+    const MARKERS: [&str; 8] = [
+        "pve-kernel", "proxmox-kernel", "linux-image", "linux-headers",
+        "systemd", "libc6", "pve-manager", "proxmox-ve",
+    ];
+    pkgs.get("data")
+        .and_then(|d| d.as_array())
+        .map(|arr| {
+            arr.iter().any(|p| {
+                let name = sstr(p, "Package").to_lowercase();
+                MARKERS.iter().any(|m| name.starts_with(m))
+            })
+        })
+        .unwrap_or(false)
+}
+
+pub async fn updates_list(State(app): State<App>, Path(node): Path<String>) -> Response {
+    match app.pve_json(&format!("/nodes/{node}/apt/update")).await {
+        Ok(v) => Json(json!({"node": node, "updates": v.get("data").cloned().unwrap_or(Value::Null), "reboot_required": reboot_required(&v)})).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+pub async fn updates_scan(State(app): State<App>, Path(node): Path<String>) -> Response {
+    // PVE's POST /apt/update starts an `aptupdate` task; wait for it, then read
+    // the refreshed package list (GET /apt/update).
+    if let Err(e) = app.pve_post_task(&format!("/nodes/{node}/apt/update"), Some(String::new())).await {
+        return (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))).into_response();
+    }
+    match app.pve_json(&format!("/nodes/{node}/apt/update")).await {
+        Ok(v) => Json(json!({"node": node, "updates": v.get("data").cloned().unwrap_or(Value::Null), "reboot_required": reboot_required(&v)})).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+pub async fn updates_apply(State(app): State<App>, Path(node): Path<String>, headers: axum::http::HeaderMap) -> Response {
+    let actor = crate::actor_of(&headers);
+    if !app.cfg.allow_write {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "writes disabled (PVE_ALLOW_WRITE=0)"}))).into_response();
+    }
+    let before = app.pve_json(&format!("/nodes/{node}/apt/update")).await.unwrap_or(Value::Null);
+    if before.get("data").and_then(|d| d.as_array()).map(|a| a.is_empty()).unwrap_or(false) {
+        return Json(json!({"node": node, "ok": true, "message": "already up to date", "reboot_required": false})).into_response();
+    }
+    let res = app.pve_post_task(&format!("/nodes/{node}/apt/upgrade"), Some(String::new())).await;
+    let after = app.pve_json(&format!("/nodes/{node}/apt/update")).await.unwrap_or(Value::Null);
+    let pending = after.get("data").and_then(|d| d.as_array()).map(|a| a.len()).unwrap_or(0);
+    let reboot = reboot_required(&before);
+    app.audit(&actor, "EXECUTE", &format!("/nodes/{node}/apt/upgrade"),
+              if res.is_ok() { 200 } else { 500 },
+              &format!("pending after={pending} reboot_required={reboot}"));
+    Json(json!({
+        "node": node,
+        "ok": res.is_ok(),
+        "error": res.err(),
+        "upgraded": before.get("data").cloned().unwrap_or(Value::Null),
+        "pending_after": pending,
+        "reboot_required": reboot,
+    }))
+    .into_response()
+}
+
+pub async fn node_reboot(State(app): State<App>, Path(node): Path<String>, headers: axum::http::HeaderMap) -> Response {
+    let actor = crate::actor_of(&headers);
+    if !app.cfg.allow_write {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "writes disabled (PVE_ALLOW_WRITE=0)"}))).into_response();
+    }
+    let res = app
+        .pve_post_json(&format!("/nodes/{node}/status"), Some("command=reboot".into()))
+        .await;
+    app.audit(&actor, "EXECUTE", &format!("/nodes/{node}/reboot"),
+              if res.is_ok() { 200 } else { 500 }, "");
+    match res {
+        Ok(_) => Json(json!({"node": node, "ok": true})).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+pub async fn last_run(State(_app): State<App>, Path(node): Path<String>) -> Response {
+    let v = last_runs()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&node).cloned())
+        .unwrap_or(Value::Null);
+    if v.is_null() {
+        Json(json!({"node": node, "has_run": false})).into_response()
+    } else {
+        Json(json!({"node": node, "has_run": true, "run": v})).into_response()
+    }
+}
