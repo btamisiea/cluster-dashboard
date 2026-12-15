@@ -251,6 +251,10 @@ struct Plan {
 struct ExecResult {
     drained: bool,
     #[serde(default)]
+    interrupted: bool,
+    #[serde(default)]
+    diagnosis: String,
+    #[serde(default)]
     still_running: Vec<serde_json::Value>,
     #[serde(default)]
     results: Vec<serde_json::Value>,
@@ -527,6 +531,10 @@ fn App() -> impl IntoView {
     let task_target = RwSignal::new(Option::<(String, String)>::None);
     let plan = RwSignal::new(Option::<Plan>::None);
     let exec = RwSignal::new(Option::<ExecResult>::None);
+    let up_node = RwSignal::new(Option::<String>::None);
+    let up_list = RwSignal::new(Option::<serde_json::Value>::None);
+    let up_status = RwSignal::new(String::new());
+    let up_busy = RwSignal::new(false);
     let busy = RwSignal::new(false);
 
     let reload = move || {
@@ -665,6 +673,70 @@ fn App() -> impl IntoView {
                 Err(e) => error.set(Some(e)),
             }
             busy.set(false);
+        });
+    };
+
+    // Host updates: rescan, display, apply, reboot.
+    let do_scan = move |node: String| {
+        up_busy.set(true);
+        up_status.set(format!("scanning {node} package index…"));
+        leptos::task::spawn_local(async move {
+            match post_json::<serde_json::Value>(&format!("/api/maint/updates/{node}")).await {
+                Ok(v) => {
+                    up_list.set(Some(v));
+                    up_status.set("scan complete".to_string());
+                }
+                Err(e) => up_status.set(format!("scan failed: {e}")),
+            }
+            up_busy.set(false);
+        });
+    };
+    let open_updates = move |node: String| {
+        up_node.set(Some(node.clone()));
+        up_list.set(None);
+        do_scan(node);
+    };
+    let apply_updates = move |_| {
+        let Some(node) = up_node.get() else { return };
+        up_busy.set(true);
+        up_status.set("applying updates…".to_string());
+        leptos::task::spawn_local(async move {
+            match post_json::<serde_json::Value>(&format!("/api/maint/upgrade/{node}")).await {
+                Ok(v) => {
+                    let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+                    let pending = v.get("pending_after").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let rb = v.get("reboot_required").and_then(|x| x.as_bool()).unwrap_or(false);
+                    let err = v.get("error").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    up_status.set(if ok {
+                        format!("upgrade finished · {pending} package(s) still pending · reboot required: {rb}")
+                    } else {
+                        format!("upgrade failed: {err}")
+                    });
+                    if let Ok(v2) = get_json::<serde_json::Value>(&format!("/api/maint/updates/{node}")).await {
+                        up_list.set(Some(v2));
+                    }
+                }
+                Err(e) => up_status.set(format!("upgrade request failed: {e}")),
+            }
+            up_busy.set(false);
+        });
+    };
+    let reboot_host = move |_| {
+        let Some(node) = up_node.get() else { return };
+        let confirmed = web_sys::window()
+            .and_then(|w| w.confirm_with_message(&format!("Reboot {node} now?")).ok())
+            .unwrap_or(false);
+        if !confirmed {
+            return;
+        }
+        up_busy.set(true);
+        up_status.set("reboot requested…".to_string());
+        leptos::task::spawn_local(async move {
+            match post_json::<serde_json::Value>(&format!("/api/maint/reboot/{node}")).await {
+                Ok(_) => up_status.set("reboot scheduled — the node will drop shortly".to_string()),
+                Err(e) => up_status.set(format!("reboot failed: {e}")),
+            }
+            up_busy.set(false);
         });
     };
 
@@ -2162,6 +2234,7 @@ fn App() -> impl IntoView {
 
         {move || menu.get().map(|(node, x, y)| {
             let n = node.clone();
+            let up_n = node.clone();
             view! {
                 <div class="context-menu" style=format!("position:fixed;left:{x}px;top:{y}px;z-index:50")>
                     <div class="ctx-head" style="padding:4px 8px;color:var(--dim);font-size:12px">{node.clone()}</div>
@@ -2169,6 +2242,11 @@ fn App() -> impl IntoView {
                         menu.set(None);
                         request_plan(n.clone());
                     }>"enter maintenance mode…"</button>
+                    <button on:click=move |_| {
+                        menu.set(None);
+                        open_updates(up_n.clone());
+                    }>"check host updates…"</button>
+
                     <hr/>
                     <button on:click=move |_| {
                         menu.set(None);
@@ -2526,11 +2604,61 @@ fn App() -> impl IntoView {
             }
         })}
 
+        {move || up_node.get().map(|node| {
+            let n_scan = node.clone();
+            let refresh = move |_| do_scan(n_scan.clone());
+            view! {
+                <div class="modal">
+                    <div class="dialog">
+                        <h2>{format!("host updates — {node}")}</h2>
+                        <p>{move || up_status.get()}</p>
+                        {move || up_list.get().map(|v| {
+                            let pkgs = v.get("updates").and_then(|u| u.as_array()).cloned().unwrap_or_default();
+                            let reboot = v.get("reboot_required").and_then(|b| b.as_bool()).unwrap_or(false);
+                            view! {
+                                <p>
+                                    {if pkgs.is_empty() {
+                                        "no packages pending".to_string()
+                                    } else {
+                                        format!("{} package(s) pending", pkgs.len())
+                                    }}
+                                    {reboot.then(|| view! {
+                                        <span class="chip warn" style="margin-left:8px">"reboot required"</span>
+                                    })}
+                                </p>
+                                <table>
+                                    <thead><tr><th>"package"</th><th>"installed"</th><th>"available"</th></tr></thead>
+                                    <tbody>
+                                        {pkgs.into_iter().map(|p| {
+                                            let g = |k: &str| p.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                            view! { <tr><td>{g("Package")}</td><td>{g("OldVersion")}</td><td>{g("Version")}</td></tr> }
+                                        }).collect_view()}
+                                    </tbody>
+                                </table>
+                            }.into_any()
+                        })}
+                        <div class="actions">
+                            <button class="btn" disabled=move || up_busy.get() on:click=refresh>"rescan"</button>
+                            <button class="btn btn-primary" disabled=move || up_busy.get() on:click=apply_updates>"apply updates"</button>
+                            <button class="btn" disabled=move || up_busy.get() on:click=reboot_host>"reboot host"</button>
+                            <button class="btn" on:click=move |_| { up_node.set(None); up_list.set(None); }>"close"</button>
+                        </div>
+                    </div>
+                </div>
+            }
+        })}
+
         {move || exec.get().map(|r| view! {
             <div class="modal">
                 <div class="dialog">
-                    <h2>{if r.drained { "host drained — safe to patch" } else { "NOT drained — do not patch" }}</h2>
+                    <h2>{if r.interrupted { "maintenance interrupted" } else if r.drained { "host drained — safe to patch" } else { "NOT drained — do not patch" }}</h2>
                     <p>{format!("{} action result(s)", r.results.len())}</p>
+                    {(!r.diagnosis.is_empty()).then(|| view! {
+                        <p class="banner">{r.diagnosis.clone()}</p>
+                    })}
+                    {r.interrupted.then(|| view! {
+                        <p>"The host rebooted or dropped off mid-run. Re-run the plan once it is back; nothing was left half-migrated silently."</p>
+                    })}
                     {(!r.still_running.is_empty()).then(|| view! {
                         <p class="banner">{format!("still running: {}", r.still_running.len())}</p>
                     })}
