@@ -186,6 +186,11 @@ async fn build_plan(app: &App) -> Result<Value, String> {
             if rules.pinned.contains(&v.vmid) {
                 continue;
             }
+            // A VM chosen in an earlier iteration is already planned onto the
+            // low node; never propose the same move twice.
+            if !placed.get(&hi_node).map(|l| l.contains(&v.vmid)).unwrap_or(false) {
+                continue;
+            }
             // anti-affinity: target must not already host a conflicting VM
             let conflict = rules.anti_affinity.iter().any(|g| {
                 g.contains(&v.vmid) && g.iter().any(|other| placed.get(&lo_node).map(|l| l.contains(other)).unwrap_or(false))
@@ -214,14 +219,21 @@ async fn build_plan(app: &App) -> Result<Value, String> {
         placed.entry(lo_node.clone()).or_default().push(vm.vmid);
         if let Some(s) = scores.get_mut(&hi_node) { s.0 -= vm.mem / nodes.iter().find(|n| n.0 == hi_node).map(|n| n.1).unwrap_or(1.0); }
         if let Some(s) = scores.get_mut(&lo_node) { s.0 += vm.mem / nodes.iter().find(|n| n.0 == lo_node).map(|n| n.1).unwrap_or(1.0); }
-        // recompute composite scores after the move
+        // Recompute composite scores from the PLANNED placement, not the live
+        // one: `vms` still records each VM's original node, so summing it here
+        // left the busiest node's ratio unchanged and the loop proposed the
+        // same move on every iteration.
         for (name, maxmem, _, _) in &nodes {
             if let Some(s) = scores.get_mut(name) {
-                let mem_ratio = if *maxmem > 0.0 {
-                    vms.iter().filter(|v| &v.node == name).map(|v| v.mem).sum::<f64>()
-                        .max(0.0) / *maxmem
-                } else { 0.0 };
-                s.3 = 0.7 * mem_ratio.max(s.0.min(1.0)) + 0.2 * s.1 + 0.1 * s.2.min(1.0);
+                let placed_ids = placed.get(name).cloned().unwrap_or_default();
+                let alloc: f64 = vms
+                    .iter()
+                    .filter(|v| placed_ids.contains(&v.vmid))
+                    .map(|v| v.mem)
+                    .sum();
+                let mem_ratio = if *maxmem > 0.0 { alloc / *maxmem } else { 0.0 };
+                s.0 = mem_ratio;
+                s.3 = 0.7 * mem_ratio + 0.2 * s.1 + 0.1 * s.2.min(1.0);
             }
         }
         moves.push(Move {
