@@ -28,6 +28,7 @@ use axum::extract::DefaultBodyLimit;
 mod maint;
 mod console;
 mod trends;
+mod gpu;
 mod alerts;
 mod balance;
 mod integrations;
@@ -513,6 +514,7 @@ async fn main() -> Result<()> {
         .route("/api/console/session/:node/:vm_type/:vmid", axum::routing::post(console::session))
         .route("/api/console/debug", axum::routing::post(console::debug_log))
         .route("/api/trends/:node", get(trends::trends))
+        .route("/api/gpu", get(gpu::panel))
         .with_state(app.clone())
         .fallback_service(ServeDir::new(&cfg.static_dir).append_index_html_on_directories(true));
 

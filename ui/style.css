@@ -181,3 +181,18 @@ body {
 .mini-charts .line.cpu { stroke: #58a6ff; }
 .mini-charts .line.mem { stroke: #3fb950; }
 .mini-charts .line.net { stroke: #d29922; }
+
+
+/* GPU usage panel — fed by the AI portal check-in API (backend: src/gpu.rs) */
+.gpu-panel { margin: 0 0 18px; padding: 12px 14px; border: 1px solid var(--line, #2a2f3a); border-radius: 10px; background: var(--panel, #141821); }
+.gpu-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.gpu-title { font-weight: 600; }
+.gpu-note { color: var(--muted, #9aa4b2); font-size: 12px; }
+.gpu-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.gpu-live { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line, #2a2f3a); border-radius: 999px; padding: 4px 10px; font-size: 12px; }
+.gpu-live b { font-weight: 600; }
+.gpu-live .meter { display: inline-block; width: 56px; height: 6px; border-radius: 3px; background: #22303f; overflow: hidden; }
+.gpu-live .fill { display: block; height: 100%; background: var(--accent, #4a9eff); }
+.gpu-live.hot .fill { background: #e3b341; }
+.gpu-live.stale { opacity: .45; }
+.gpu-empty { color: var(--muted, #9aa4b2); font-size: 12px; margin: 0; }
