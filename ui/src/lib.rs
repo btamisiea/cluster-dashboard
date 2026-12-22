@@ -536,6 +536,8 @@ fn App() -> impl IntoView {
     let up_status = RwSignal::new(String::new());
     let up_busy = RwSignal::new(false);
     let busy = RwSignal::new(false);
+    // Live GPU usage from the AI portal's check-in feed (src/gpu.rs).
+    let gpu_live = RwSignal::new(serde_json::Value::Null);
 
     let reload = move || {
         leptos::task::spawn_local(async move {
@@ -609,6 +611,16 @@ fn App() -> impl IntoView {
         });
     };
     reload();
+
+    // GPU usage every 10 s. The portal caches check-ins for 5 s, so this is cheap.
+    leptos::task::spawn_local(async move {
+        loop {
+            if let Ok(v) = get_json::<serde_json::Value>("/api/gpu").await {
+                gpu_live.set(v);
+            }
+            gloo_timers::future::TimeoutFuture::new(10_000).await;
+        }
+    });
 
     // Push each host's 24 h series into three Chart.js canvases (cpu, memory,
     // network) whenever trends load. GPUs have no host usage counter on
@@ -1135,6 +1147,56 @@ fn App() -> impl IntoView {
 
                 <section class="panel" role="tabpanel" hidden=move || (tab.get() != "overview")>
                     <div class="overview">
+                        <section class="gpu-panel" aria-label="GPU usage">
+                            <div class="gpu-head">
+                                <span class="gpu-title">"gpus"</span>
+                                <span class="gpu-note">
+                                    "live from the AI portal check-in feed · refreshes every 10 s"
+                                </span>
+                            </div>
+                            {move || {
+                                let v = gpu_live.get();
+                                let hosts = v.get("hosts").and_then(|h| h.as_object()).cloned().unwrap_or_default();
+                                if hosts.is_empty() {
+                                    return view! {
+                                        <p class="gpu-empty">"no GPU check-ins yet"</p>
+                                    }.into_any();
+                                }
+                                let mut names: Vec<String> = hosts.keys().cloned().collect();
+                                names.sort();
+                                let mut chips = Vec::new();
+                                for name in names {
+                                    let rec = hosts.get(&name).cloned().unwrap_or(serde_json::Value::Null);
+                                    let age = rec.get("age").and_then(|a| a.as_f64()).unwrap_or(9999.0);
+                                    let gpus = rec.get("gpus").and_then(|g| g.as_array()).cloned().unwrap_or_default();
+                                    for g in gpus {
+                                        let util = g.get("util").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                                        let used = g.get("mem_used").and_then(|x| x.as_f64()).unwrap_or(0.0) / 1024.0;
+                                        let total = g.get("mem_total").and_then(|x| x.as_f64()).unwrap_or(0.0) / 1024.0;
+                                        let temp = g.get("temp").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                                        let idx = g.get("index").and_then(|x| x.as_u64()).unwrap_or(0);
+                                        let dev = g.get("name").and_then(|x| x.as_str())
+                                            .unwrap_or("GPU").replace("Tesla ", "");
+                                        let cls = if age > 90.0 { "gpu-live stale" }
+                                            else if util >= 80.0 { "gpu-live hot" }
+                                            else { "gpu-live" };
+                                        chips.push(view! {
+                                            <span class=cls>
+                                                <b>{name.clone()}</b>
+                                                {format!("{dev}#{idx}")}
+                                                <span class="meter">
+                                                    <span class="fill"
+                                                        style=format!("width:{:.0}%", util.clamp(0.0, 100.0))>
+                                                    </span>
+                                                </span>
+                                                {format!("{util:.0}% · {used:.1}/{total:.0}G · {temp:.0}°C")}
+                                            </span>
+                                        });
+                                    }
+                                }
+                                view! { <div class="gpu-chips">{chips.collect_view()}</div> }.into_any()
+                            }}
+                        </section>
                         {move || nodes.get().into_iter().map(|n| {
                             let name = n.node.clone();
                             let for_plan = n.node.clone();
